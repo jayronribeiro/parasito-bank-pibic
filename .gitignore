@@ -1,31 +1,32 @@
-# Ambientes virtuais
+# Ambiente virtual
 .venv/
 venv/
 env/
-
-# Python
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
-
-# Dados pesados
-codigo/src/dados/images/
-dados/
-
-# Build
-build/
-dist/
-
-# Logs
-*.log
-
-# VS Code
-.vscode/
-
-# Ambiente virtual Linux
 bin/
 lib/
 lib64/
 include/
 pyvenv.cfg
+
+
+# Cache Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Imagens e datasets
+codigo/src/parasito/dados/images/
+
+
+# Logs
+*.log
+
+# Arquivos pessoais
+username-password-recovery-code.csv
+
+# Notebooks temporários
+Untitled-1.ipynb
+
+# VS Code
+.vscode/
