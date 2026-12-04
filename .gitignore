@@ -1,0 +1,31 @@
+# Ambientes virtuais
+.venv/
+venv/
+env/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Dados pesados
+codigo/src/dados/images/
+dados/
+
+# Build
+build/
+dist/
+
+# Logs
+*.log
+
+# VS Code
+.vscode/
+
+# Ambiente virtual Linux
+bin/
+lib/
+lib64/
+include/
+pyvenv.cfg
