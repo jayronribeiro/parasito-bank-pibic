@@ -1,0 +1,38 @@
+# Ambiente virtual
+.venv/
+venv/
+env/
+bin/
+lib/
+lib64/
+include/
+pyvenv.cfg
+
+
+# Cache Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Imagens e datasets
+codigo/src/parasito/dados/images/
+codigo/src/parasito/dados/labels/
+datasets/
+split/
+
+#backups
+.backup
+
+# Logs
+*.log
+log.txt
+
+# Arquivos pessoais
+username-password-recovery-code.csv
+
+# Notebooks temporários
+Untitled-1.ipynb
+
+# VS Code
+.vscode/

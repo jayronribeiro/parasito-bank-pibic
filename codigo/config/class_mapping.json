@@ -1,0 +1,21 @@
+{
+  "description": "Mapeamento de nomes de classes entre datasets para normalização",
+  "version": "1.0",
+  "mappings": {
+    "parasitoBank": {
+      "tricocefalo": "Trichuris trichiura",
+      "taenia": "Taenia spp. egg",
+      "ascarisLumbricoides": "Ascaris lumbricoides"
+    },
+    "Chula-ParasiteEgg-11": {
+      "Trichuris trichiura": "Trichuris trichiura",
+      "Taenia spp. egg": "Taenia spp. egg",
+      "Ascaris lumbricoides": "Ascaris lumbricoides"
+    }
+  },
+  "canonical_names": {
+    "Trichuris trichiura": ["tricocefalo", "Trichuris trichiura"],
+    "Taenia spp. egg": ["taenia", "Taenia spp. egg"],
+    "Ascaris lumbricoides": ["ascarisLumbricoides", "Ascaris lumbricoides"]
+  }
+}
