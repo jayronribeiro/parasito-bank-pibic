@@ -26,6 +26,7 @@ split/
 
 # Logs
 *.log
+log.txt
 
 # Arquivos pessoais
 username-password-recovery-code.csv
