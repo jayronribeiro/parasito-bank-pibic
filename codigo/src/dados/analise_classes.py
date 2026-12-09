@@ -68,6 +68,7 @@ KEY_GEN_IMGS_WITHOUT_ANN_COUNT = 'número de imagens sem anotação'
 KEY_GEN_IMGS_WITHOUT_ANN_LIST = 'lista_imagens_sem_anotação'
 KEY_GEN_INVALID_ANNS_COUNT = 'número de anotações inválidas'
 KEY_GEN_INVALID_ANNS_LIST = 'lista_anotações_inválidas'
+# As chaves abaixo agora representam anotações em imagens EXCLUÍDAS (não "sem imagem")
 KEY_GEN_ANNS_WITHOUT_IMG_COUNT = 'número de anotações sem imagens'
 KEY_GEN_ANNS_WITHOUT_IMG_LIST = 'lista_anotações_sem_imagens'
 
@@ -399,30 +400,33 @@ def _find_invalid_annotations(normalized_data: Dict[str, Any]) -> Dict[Any, List
     return invalid_map
 
 
-def _find_annotations_without_image(normalized_data: Dict[str, Any]) -> List[Any]:
-    """Ids das anotações cujo 'image_id' é None ou não existe em 'images'."""
-    images_map = normalized_data['images']
-    return sorted(
-        annotation_id
-        for annotation_id, annotation in normalized_data['annotations'].items()
-        if annotation.get('image_id') not in images_map
-    )
-
-
 def _find_images_without_annotation(normalized_data: Dict[str, Any]) -> List[Any]:
     """Ids das imagens que nenhuma anotação referencia."""
     used_image_ids = {annotation.get('image_id') for annotation in normalized_data['annotations'].values()}
     return sorted(image_id for image_id in normalized_data['images'] if image_id not in used_image_ids)
 
 
+def _find_annotations_on_excluded_images(
+    normalized_data: Dict[str, Any],
+    excluded_image_ids: FrozenSet[int],
+) -> List[Any]:
+    """Ids das anotações que estão em imagens marcadas como excluidas."""
+    if not excluded_image_ids:
+        return []
+    return sorted(
+        annotation_id
+        for annotation_id, annotation in normalized_data['annotations'].items()
+        if annotation.get('image_id') in excluded_image_ids
+    )
+
+
 def _build_post_cleanup_annotations(
     normalized_data: Dict[str, Any],
     invalid_annotation_ids: Iterable[Any],
-    missing_image_annotation_ids: Iterable[Any],
     excluded_ids: FrozenSet[int],
 ) -> Dict[str, Any]:
-    """Classes e instâncias que sobram depois de remover inválidas, sem imagem e as de imagens excluídas."""
-    removed_ids = set(invalid_annotation_ids) | set(missing_image_annotation_ids)
+    """Classes e instâncias que sobram depois de remover inválidas e as de imagens excluídas."""
+    removed_ids = set(invalid_annotation_ids)
     removed_ids |= {
         annotation_id
         for annotation_id, annotation in normalized_data['annotations'].items()
@@ -510,22 +514,24 @@ def analyze_general(
     excluded_ids = _normalize_exclusions(normalized_data, excluded_image_ids)
 
     unannotated_img_ids = _find_images_without_annotation(normalized_data)
-    missing_image_ann_ids = _find_annotations_without_image(normalized_data)
     invalid_annotation_ids = sorted(_find_invalid_annotations(normalized_data))
+    anns_on_excluded_ids = _find_annotations_on_excluded_images(normalized_data, excluded_ids)
+
+    post_cleanup = _build_post_cleanup_annotations(
+        normalized_data,
+        invalid_annotation_ids,
+        excluded_ids,
+    )
 
     analysis_result: Dict[str, Any] = {
         KEY_GEN_IMGS_WITHOUT_ANN_COUNT: len(unannotated_img_ids),
         KEY_GEN_IMGS_WITHOUT_ANN_LIST: unannotated_img_ids,
         KEY_GEN_INVALID_ANNS_COUNT: len(invalid_annotation_ids),
         KEY_GEN_INVALID_ANNS_LIST: invalid_annotation_ids,
-        KEY_GEN_ANNS_WITHOUT_IMG_COUNT: len(missing_image_ann_ids),
-        KEY_GEN_ANNS_WITHOUT_IMG_LIST: missing_image_ann_ids,
-        KEY_GEN_ANN_ANALYSIS_RESULT: _build_post_cleanup_annotations(
-            normalized_data,
-            invalid_annotation_ids,
-            missing_image_ann_ids,
-            excluded_ids,
-        ),
+        # Estas chaves agora representam anotações em imagens EXCLUÍDAS
+        KEY_GEN_ANNS_WITHOUT_IMG_COUNT: len(anns_on_excluded_ids),
+        KEY_GEN_ANNS_WITHOUT_IMG_LIST: anns_on_excluded_ids,
+        KEY_GEN_ANN_ANALYSIS_RESULT: post_cleanup,
     }
     analysis_result.update(_compute_instance_scales(normalized_data))
     analysis_result[KEY_GEN_FREQ_RATIO] = _most_to_least_frequent_ratio(normalized_data)

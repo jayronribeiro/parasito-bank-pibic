@@ -1,0 +1,31 @@
+
+path  : /content/drive/MyDrive/split #enviar apenas a pasta de sets separdo
+
+trein : train
+test  : teste
+val   : val
+
+nc    : 21
+
+cl    :
+    0 : Ascaris lumbricoides
+    1 : Capillaria philippinensis
+    2 : Enterobius vermicularis
+    3 : Fasciolopsis buski
+    4 : Hookworm egg
+    5 : Hymenolepis diminuta
+    6 : Hymenolepis nana
+    7 : Opisthorchis viverrine
+    8 : Paragonimus spp
+    9 : Taenia spp. egg
+    10: Trichuris trichiura
+    11: blastocystis
+    12: chillomastix
+    13: coccidia
+    14: complejoEntamoeba
+    15: endolimaxNana
+    16: entamoebaColi
+    17: entamoebaHart
+    18: giardia
+    19: iodamoeba
+    20: strongyloides

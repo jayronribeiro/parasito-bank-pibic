@@ -40,10 +40,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from analise_classes import diagnose_dataset
-from analise_imgs import QualityCriterion, diagnose_images, get_excluded_image_ids
-from contador_info_base import count_basic_info
-from normalize_coco import normalize_coco,extract_file_names
+from .analise_classes import diagnose_dataset
+from .analise_imagens import QualityCriterion, diagnose_images, get_excluded_image_ids
+from .contador_info_base import count_basic_info
+from .normalize_coco import (
+    normalize_coco,
+    extract_file_names,
+    export_instance_coordinates_by_image,
+    load_class_mapping,
+    normalize_class_name,
+    build_global_class_mapping,
+    build_dataset_category_map,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -89,8 +97,9 @@ def _extract_excluded_classes(class_diagnosis: Any) -> List[Any]:
 def _build_exclusions(
     class_diagnosis: Dict[str, Any],
     image_diagnosis: Dict[str, Any],
+    general_analysis: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Dict[str, List[Any]]]:
-    """Monta a seção 'exclusões' combinando classes e imagens."""
+    """Monta a seção 'exclusões' combinando classes, imagens e anotações em imagens excluidas."""
     exclusions: Dict[str, Dict[str, List[Any]]] = {}
 
     excluded_classes = _extract_excluded_classes(class_diagnosis)
@@ -102,6 +111,12 @@ def _build_exclusions(
         for section_key, section_value in exclusions_section.items():
             if isinstance(section_value, dict):
                 exclusions[section_key] = dict(section_value)
+
+    # Adiciona anotações em imagens excluidas (vem da análise geral)
+    if general_analysis:
+        anns_on_excluded = general_analysis.get('lista_anotações_em_imagens_excluidas')
+        if anns_on_excluded:
+            exclusions['anotações'] = {'anotações em imagens excluidas': anns_on_excluded}
 
     return exclusions
 
@@ -154,7 +169,7 @@ def _build_output(
         KEY_GENERAL_ANALYSIS: general_analysis,
         KEY_CLASS_ANALYSIS: class_analysis,
         KEY_IMAGES_ANALYSIS: image_diagnosis.get('imagens', {}),
-        KEY_ROOT_EXCLUSIONS: _build_exclusions(class_analysis, image_diagnosis),
+        KEY_ROOT_EXCLUSIONS: _build_exclusions(class_analysis, image_diagnosis, general_analysis),
     }
 
     pipeline_stages: Tuple[Tuple[str, Callable[[], Any]], ...] = tuple(
@@ -200,8 +215,8 @@ def orchestrate_diagnosis(
 
 
 def _default_dataset_path() -> Path:
-    project_root = Path(__file__).resolve().parents[2]
-    return project_root / 'parasito' / 'dados' / 'ParasitoBank.json'
+    project_root = Path(__file__).resolve().parents[3]  # .../parasito-bank
+    return project_root / 'datasets' / 'parasitoBank' / 'labels.json'
 
 
 def _parse_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
@@ -214,7 +229,7 @@ def _parse_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     )
     arg_parser.add_argument(
         '--images-dir',
-        default='/home/jwksjsjs/parasito-bank/codigo/src/parasito/dados/images',
+        default='/home/jwksjsjs/parasito-bank/datasets/parasitoBank/data',
         help='Diretório base contendo as imagens.',
     )
     return arg_parser.parse_args(argv)
@@ -236,6 +251,56 @@ def main(argv: Optional[List[str]] = None) -> int:
         images_dir=parsed_args.images_dir,
     )
     print(json.dumps(diagnosis_result, ensure_ascii=False, indent=2))
+
+    # --- Exportação automática de labels (independente de warnings) ---
+    labels_output_dir = Path(parsed_args.dataset_json).parent / 'labels'
+    coco_data['images_dir'] = parsed_args.images_dir
+
+    # Obter IDs de imagens excluidas da seção exclusões (raiz do resultado)
+    exclusoes = diagnosis_result.get('exclusões', {})
+    excluded_image_ids = exclusoes.get('imagens', {}).get('imagens excluidas', [])
+
+    # Carrega mapeamento de classes e constrói mapeamento global
+    class_mapping = load_class_mapping()
+    datasets_root = Path(parsed_args.dataset_json).parents[1]  # datasets/
+    global_class_mapping = build_global_class_mapping(datasets_root, class_mapping)
+
+    # Constrói mapa category_id original -> global_class_id para este dataset
+    dataset_name = Path(parsed_args.dataset_json).parent.name
+    dataset_category_map = build_dataset_category_map(
+        coco_data, dataset_name, class_mapping, global_class_mapping
+    )
+
+    export_result = export_instance_coordinates_by_image(
+        coco_data,
+        output_dir=labels_output_dir,
+        dataset_prefix='parasitobank',
+        excluded_image_ids=excluded_image_ids,
+        dataset_name=dataset_name,
+        global_class_mapping=global_class_mapping,
+        dataset_category_map=dataset_category_map,
+    )
+    logger.info(
+        'Labels exportados: %d arquivos, %d instâncias em %s',
+        export_result['images_with_annotations'],
+        export_result['total_instances_exported'],
+        labels_output_dir
+    )
+    if export_result['missing_image_entries']:
+        logger.warning(
+            'Anotações referenciam %d imagem(ns) ausente(s) no JSON: %s',
+            len(export_result['missing_image_entries']),
+            export_result['missing_image_entries']
+        )
+    if export_result['excluded_instances']:
+        logger.warning(
+            '%d anotações em %d imagem(ns) excluidas ignoradas na exportação: %s',
+            len(export_result['excluded_instances']),
+            len(export_result['excluded_image_ids']),
+            export_result['excluded_instances'][:10]
+        )
+    # ----------------------------------------------------------------
+
     return 0
 
 

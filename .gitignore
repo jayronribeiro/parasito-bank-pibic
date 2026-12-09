@@ -17,7 +17,12 @@ __pycache__/
 
 # Imagens e datasets
 codigo/src/parasito/dados/images/
+codigo/src/parasito/dados/labels/
+datasets/
+split/
 
+#backups
+.backup
 
 # Logs
 *.log

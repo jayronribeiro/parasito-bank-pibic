@@ -3,7 +3,7 @@
 
 """Validador e interpretador de informações base de datasets parasitológicos.
 
-Módulo de fundo importável (`src/parasito/dados/informacoes_base.py`) que recebe
+Módulo de fundo importável (`src/dados/informacoes_base.py`) que recebe
 os valores das chaves de informações base, valida e interpreta seu conteúdo
 (padronizando ausências para `"não informado"`) e retorna o bloco JSON para a
 cascata de extração.
