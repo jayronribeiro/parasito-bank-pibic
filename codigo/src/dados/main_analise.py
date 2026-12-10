@@ -216,7 +216,7 @@ def orchestrate_diagnosis(
 
 def _default_dataset_path() -> Path:
     project_root = Path(__file__).resolve().parents[3]  # .../parasito-bank
-    return project_root / 'datasets' / 'parasitoBank' / 'labels.json'
+    return project_root / 'datasets' / 'Chula-ParasiteEgg-11' / 'labels.json'
 
 
 def _parse_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
@@ -229,7 +229,7 @@ def _parse_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     )
     arg_parser.add_argument(
         '--images-dir',
-        default='/home/jwksjsjs/parasito-bank/datasets/parasitoBank/data',
+        default='/home/jwksjsjs/parasito-bank/datasets/Chula-ParasiteEgg-11/data',
         help='Diretório base contendo as imagens.',
     )
     return arg_parser.parse_args(argv)
@@ -274,7 +274,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     export_result = export_instance_coordinates_by_image(
         coco_data,
         output_dir=labels_output_dir,
-        dataset_prefix='parasitobank',
+        dataset_prefix='Chula-ParasiteEgg-11',
         excluded_image_ids=excluded_image_ids,
         dataset_name=dataset_name,
         global_class_mapping=global_class_mapping,

@@ -47,6 +47,9 @@ IdMap = Dict[int, int]
 # Caminho padrão do mapeamento de classes
 CLASS_MAPPING_PATH = Path(__file__).resolve().parents[2] / 'config' / 'class_mapping.json'
 
+# Tolerância para considerar bbox fora dos limites (em pixels)
+BOUND_TOLERANCE_PX = 1.0
+
 
 # ---------------------------------------------------------------------------
 # Etapas: uma função por chave do COCO
@@ -366,6 +369,178 @@ def build_dataset_category_map(coco_data: Dict[str, Any], dataset_name: str,
     return category_map
 
 
+# ---------------------------------------------------------------------------
+# Detecção de anotações inválidas (formato COCO original)
+# ---------------------------------------------------------------------------
+
+def _parse_bbox_raw(bbox: Any) -> Optional[Tuple[float, float, float, float]]:
+    """Parse bbox do COCO original: [x, y, w, h] -> tuple de floats ou None."""
+    if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        return None
+    try:
+        return tuple(float(v) for v in bbox)
+    except (TypeError, ValueError):
+        return None
+
+
+def _get_image_dims_raw(coco_data: Dict[str, Any], image_id: int) -> Optional[Tuple[float, float]]:
+    """Obtém dimensões da imagem do COCO original."""
+    for img in coco_data.get('images', []):
+        if img.get('id') == image_id:
+            w = img.get('width')
+            h = img.get('height')
+            if isinstance(w, (int, float)) and isinstance(h, (int, float)) and w > 0 and h > 0:
+                return float(w), float(h)
+    return None
+
+
+def _get_valid_class_names_raw(coco_data: Dict[str, Any]) -> Set[str]:
+    """Obtém nomes de classes válidas do COCO original."""
+    return {cat.get('name') for cat in coco_data.get('categories', []) if cat.get('name')}
+
+
+def _find_invalid_annotations_raw(coco_data: Dict[str, Any]) -> Dict[int, List[str]]:
+    """
+    Detecta anotações inválidas no formato COCO original.
+
+    Returns:
+        Dict[int, List[str]]: {annotation_id: [motivos]}
+    """
+    # Mapas para lookup rápido
+    images_by_id = {img['id']: img for img in coco_data.get('images', [])}
+    valid_classes = _get_valid_class_names_raw(coco_data)
+
+    # Map category_id -> class_name
+    cat_id_to_name = {cat['id']: cat['name'] for cat in coco_data.get('categories', [])}
+
+    invalid_map: Dict[int, List[str]] = {}
+
+    for ann in coco_data.get('annotations', []):
+        ann_id = ann.get('id')
+        if ann_id is None:
+            continue
+
+        bbox = _parse_bbox_raw(ann.get('bbox'))
+        image_id = ann.get('image_id')
+        cat_id = ann.get('category_id')
+        class_name = cat_id_to_name.get(cat_id)
+
+        reasons = []
+
+        # 1. bbox malformado
+        if bbox is None:
+            reasons.append('bbox malformado')
+        else:
+            x, y, w, h = bbox
+            # 2. largura/altura não positiva
+            if w <= 0 or h <= 0:
+                reasons.append('largura ou altura não positiva')
+
+            # 3. fora dos limites da imagem
+            img_dims = _get_image_dims_raw(coco_data, image_id) if image_id is not None else None
+            if img_dims:
+                img_w, img_h = img_dims
+                if x < -BOUND_TOLERANCE_PX or y < -BOUND_TOLERANCE_PX:
+                    reasons.append('coordenada negativa')
+                if x + w > img_w + BOUND_TOLERANCE_PX or y + h > img_h + BOUND_TOLERANCE_PX:
+                    reasons.append('fora dos limites')
+
+        # 4. classe inexistente
+        if class_name not in valid_classes:
+            reasons.append('classe inexistente')
+
+        if reasons:
+            invalid_map[ann_id] = reasons
+
+    return invalid_map
+
+
+def _draw_invalid_visualization(
+    image_path: Path,
+    output_path: Path,
+    annotations: List[Dict],
+    invalid_details: Dict[int, List[str]],
+    cat_id_to_name: Dict[int, str],
+    image_id: int,
+    image_dims: Tuple[int, int],
+) -> bool:
+    """
+    Desenha visualização de uma imagem com anotações inválidas.
+    Retorna True se salvou com sucesso.
+    """
+    try:
+        import cv2
+    except ImportError:
+        logger.debug('OpenCV não disponível, pulando visualização')
+        return False
+
+    # Carregar imagem
+    image = cv2.imread(str(image_path))
+    if image is None:
+        return False
+
+    # Cores (BGR)
+    COLORS = {
+        'valid': (0, 255, 0),        # Verde
+        'invalid_neg': (255, 0, 0),   # Azul - coordenada negativa
+        'invalid_oob': (0, 0, 255),   # Vermelho - fora dos limites
+        'invalid_other': (0, 255, 255), # Amarelo - outros
+        'text_bg': (0, 0, 0),
+        'text_fg': (255, 255, 255),
+    }
+
+    vis = image.copy()
+    img_h, img_w = image.shape[:2]
+
+    for ann in annotations:
+        ann_id = ann.get('id')
+        bbox = ann.get('bbox')
+        cat_id = ann.get('category_id')
+
+        if not bbox or len(bbox) != 4:
+            continue
+
+        x, y, w, h = map(int, bbox)
+        x2, y2 = x + w, y + h
+
+        # Determinar cor baseada na validade
+        if ann_id in invalid_details:
+            reasons = invalid_details[ann_id]
+            if 'coordenada negativa' in reasons:
+                color = COLORS['invalid_neg']
+                label = f'ID:{ann_id} NEG'
+            elif 'fora dos limites' in reasons:
+                color = COLORS['invalid_oob']
+                label = f'ID:{ann_id} OOB'
+            else:
+                color = COLORS['invalid_other']
+                label = f'ID:{ann_id} INV'
+        else:
+            color = COLORS['valid']
+            label = f'ID:{ann_id} OK'
+
+        # Desenhar retângulo
+        cv2.rectangle(vis, (x, y), (x2, y2), color, 2)
+
+        # Label
+        class_name = cat_id_to_name.get(cat_id, f'cat_{cat_id}')
+        text = f'{label} {class_name}'
+        (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+        cv2.rectangle(vis, (x, y - th - 4), (x + tw, y), COLORS['text_bg'], -1)
+        cv2.putText(vis, text, (x, y - 2), cv2.FONT_HERSHEY_SIMPLEX, 0.5, COLORS['text_fg'], 1)
+
+    # Info da imagem
+    info_text = f'Image ID: {image_id} | {img_w}x{img_h}'
+    (tw, th), _ = cv2.getTextSize(info_text, cv2.FONT_HERSHEY_SIMPLEX, 0.7, 2)
+    cv2.rectangle(vis, (10, 10), (20 + tw, 10 + th + 10), COLORS['text_bg'], -1)
+    cv2.putText(vis, info_text, (15, 10 + th + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.7, COLORS['text_fg'], 2)
+
+    # Salvar
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(output_path), vis)
+    return True
+
+
 def export_instance_coordinates_by_image(
     coco_data: Dict[str, Any],
     output_dir: str | Path = 'labels',
@@ -374,6 +549,9 @@ def export_instance_coordinates_by_image(
     dataset_name: Optional[str] = None,
     global_class_mapping: Optional[Dict[str, int]] = None,
     dataset_category_map: Optional[Dict[int, int]] = None,
+    # Visualização de anotações inválidas
+    viz_output_dir: Optional[str | Path] = None,
+    viz_enabled: bool = False,
 ) -> Dict[str, Any]:
     """Exporta coordenadas de bounding boxes agrupadas por imagem para arquivos .txt (formato YOLO).
 
@@ -391,6 +569,8 @@ def export_instance_coordinates_by_image(
         dataset_name: Nome do dataset (para logs e mapeamento de classes).
         global_class_mapping: Mapeamento global canonical_name -> global_class_id (0-based).
         dataset_category_map: Mapeamento original_category_id -> global_class_id para este dataset.
+        viz_output_dir: Diretório para salvar visualizações de anotações inválidas (opcional).
+        viz_enabled: Se True, gera visualização para imagens com anotações inválidas.
 
     Returns:
         Dict com estatísticas da exportação.
@@ -422,6 +602,28 @@ def export_instance_coordinates_by_image(
 
     # Conjunto de imagens excluidas (para pular suas anotações)
     excluded_ids = set(excluded_image_ids) if excluded_image_ids else set()
+
+    # --- Visualização de anotações inválidas ---
+    invalid_annotations_map: Dict[int, List[str]] = {}
+    images_with_invalid: Set[int] = set()
+    viz_saved_count = 0
+
+    if viz_enabled:
+        # Detectar anotações inválidas uma vez no início
+        invalid_annotations_map = _find_invalid_annotations_raw(coco_data)
+        # Identificar quais imagens têm anotações inválidas
+        for ann_id, reasons in invalid_annotations_map.items():
+            # Encontrar image_id desta anotação
+            for ann in coco_data.get('annotations', []):
+                if ann.get('id') == ann_id:
+                    img_id = ann.get('image_id')
+                    if img_id is not None:
+                        images_with_invalid.add(img_id)
+                    break
+        logger.info(f'Visualização ativada: {len(invalid_annotations_map)} anotações inválidas em {len(images_with_invalid)} imagens')
+
+    # Mapa category_id -> class_name para labels
+    cat_id_to_name = {cat['id']: cat['name'] for cat in coco_data.get('categories', [])}
 
     files_created: List[str] = []
     total_instances_exported = 0
@@ -491,6 +693,47 @@ def export_instance_coordinates_by_image(
 
         files_created.append(str(output_file))
 
+        # --- Visualização de anotações inválidas para esta imagem ---
+        if viz_enabled and original_image_id in images_with_invalid:
+            # Determinar caminho da imagem
+            filename = original_to_filename.get(original_image_id)
+            image_path = None
+            if filename:
+                image_path = images_dir / filename if images_dir else Path(filename)
+            elif images_dir and images_dir.exists():
+                candidate = images_dir / f'parasiteField{original_image_id}.jpg'
+                if candidate.exists():
+                    image_path = candidate
+
+            if image_path and image_path.exists():
+                # Obter dimensões da imagem
+                img_dims = _get_image_dims_raw(coco_data, original_image_id)
+                if img_dims:
+                    # Filtrar anotações inválidas desta imagem
+                    img_invalid_details = {}
+                    for ann_id, reasons in invalid_annotations_map.items():
+                        # Verificar se esta anotação pertence a esta imagem
+                        for ann in coco_data.get('annotations', []):
+                            if ann.get('id') == ann_id and ann.get('image_id') == original_image_id:
+                                img_invalid_details[ann_id] = reasons
+                                break
+
+                    # Desenhar visualização com TODAS as anotações da imagem
+                    all_anns = annotations_by_image.get(original_image_id, [])
+                    viz_filename = f'{dataset_prefix}_{Path(filename).stem if filename else f"image_{original_image_id}"}_invalid.jpg'
+                    viz_path = Path(viz_output_dir) / viz_filename if viz_output_dir else output_path / 'viz' / viz_filename
+
+                    if _draw_invalid_visualization(
+                        image_path=image_path,
+                        output_path=viz_path,
+                        annotations=all_anns,
+                        invalid_details=img_invalid_details,
+                        cat_id_to_name=cat_id_to_name,
+                        image_id=original_image_id,
+                        image_dims=(int(img_dims[0]), int(img_dims[1])),
+                    ):
+                        viz_saved_count += 1
+
     result = {
         'total_images_in_json': len(original_to_filename),
         'images_with_annotations': len(files_created),
@@ -501,6 +744,12 @@ def export_instance_coordinates_by_image(
         'missing_image_entries': missing_image_entries,
         'excluded_image_ids': sorted(excluded_ids),
         'excluded_instances': excluded_instances,
+        # Visualização
+        'viz_enabled': viz_enabled,
+        'viz_output_dir': str(viz_output_dir) if viz_output_dir else None,
+        'viz_invalid_annotations_count': len(invalid_annotations_map),
+        'viz_images_with_invalid_count': len(images_with_invalid),
+        'viz_images_saved': viz_saved_count,
     }
 
     if missing_image_entries:
