@@ -1,13 +1,15 @@
 
-path  : /content/drive/MyDrive/split #enviar apenas a pasta de sets separdo
+ #enviar apenas a pasta de sets 
+ 
+path  : /content/drive/MyDrive/Pasta_datasets/split
 
-trein : train
-test  : teste
+train : train
+test  : test
 val   : val
 
 nc    : 21
 
-cl    :
+names :
     0 : Ascaris lumbricoides
     1 : Capillaria philippinensis
     2 : Enterobius vermicularis

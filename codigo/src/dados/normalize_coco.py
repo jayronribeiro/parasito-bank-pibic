@@ -50,6 +50,90 @@ CLASS_MAPPING_PATH = Path(__file__).resolve().parents[2] / 'config' / 'class_map
 # Tolerância para considerar bbox fora dos limites (em pixels)
 BOUND_TOLERANCE_PX = 1.0
 
+# Categorias de porcentagem fora da imagem para visualização
+VIZ_OUTSIDE_CATEGORIES = [
+    (0, 50, '0_50_fora'),
+    (51, 75, '51_75_fora'),
+    (76, 95, '76_95_fora'),
+    (96, 100, '96_100_fora'),
+]
+
+
+def normalize_filename(base_name: str, dataset_prefix: str, dominant_class: Optional[str] = None) -> str:
+    """
+    Normaliza nome de arquivo para formato YOLO compatível.
+
+    Formato: {dataset_prefix}_{classe_normalizada}_{numero}
+    - Tudo em minúsculas
+    - Espaços substituídos por underscore
+    - Caracteres especiais removidos
+
+    Args:
+        base_name: Nome base original (ex: 'Ascaris lumbricoides_0001' ou 'parasiteField100')
+        dataset_prefix: Prefixo do dataset (ex: 'parasitobank', 'chulaparasiteegg11')
+        dominant_class: Classe dominante opcional (ex: 'Ascaris lumbricoides')
+
+    Returns:
+        Nome normalizado sem extensão
+    """
+    import re
+
+    # Se temos a classe dominante, usar ela + extrair número do base_name
+    if dominant_class:
+        # Normaliza nome da classe: minúsculas, espaços -> underscore, remove chars especiais
+        class_norm = re.sub(r'[^a-z0-9_]', '', dominant_class.lower().replace(' ', '_').replace('-', '_'))
+        # Tenta extrair número do final do base_name
+        num_match = re.search(r'(\d+)$', base_name)
+        number = num_match.group(1) if num_match else '0000'
+        return f'{dataset_prefix}_{class_norm}_{number}'
+
+    # Fallback: normaliza o base_name original
+    normalized = re.sub(r'[^a-z0-9_]', '', base_name.lower().replace(' ', '_').replace('-', '_'))
+    # Remove prefixo duplicado se já estiver presente
+    if normalized.startswith(f'{dataset_prefix}_'):
+        return normalized
+    return f'{dataset_prefix}_{normalized}'
+
+
+def _calculate_bbox_outside_percentage(bbox: Tuple[float, float, float, float], img_w: float, img_h: float) -> float:
+    """
+    Calcula a porcentagem da bbox que está FORA da imagem.
+
+    Args:
+        bbox: (x, y, w, h) em pixels
+        img_w, img_h: dimensões da imagem
+
+    Returns:
+        Porcentagem (0-100) da área da bbox fora da imagem
+    """
+    x, y, w, h = bbox
+    if w <= 0 or h <= 0:
+        return 100.0
+
+    # Área total da bbox
+    total_area = w * h
+
+    # Intersecção com a imagem
+    x_in = max(0, x)
+    y_in = max(0, y)
+    x_out = min(img_w, x + w)
+    y_out = min(img_h, y + h)
+
+    inter_w = max(0, x_out - x_in)
+    inter_h = max(0, y_out - y_in)
+    inside_area = inter_w * inter_h
+
+    outside_area = total_area - inside_area
+    return (outside_area / total_area) * 100.0
+
+
+def _get_viz_category_folder(outside_pct: float) -> str:
+    """Retorna o nome da pasta baseada na porcentagem fora da imagem."""
+    for min_pct, max_pct, folder in VIZ_OUTSIDE_CATEGORIES:
+        if min_pct <= outside_pct <= max_pct:
+            return folder
+    return '96_100_fora'  # fallback
+
 
 # ---------------------------------------------------------------------------
 # Etapas: uma função por chave do COCO
@@ -394,7 +478,7 @@ def _get_image_dims_raw(coco_data: Dict[str, Any], image_id: int) -> Optional[Tu
     return None
 
 
-def _get_valid_class_names_raw(coco_data: Dict[str, Any]) -> Set[str]:
+def _get_valid_class_names_raw(coco_data: Dict[str, Any]) -> set[str]:
     """Obtém nomes de classes válidas do COCO original."""
     return {cat.get('name') for cat in coco_data.get('categories', []) if cat.get('name')}
 
@@ -605,7 +689,7 @@ def export_instance_coordinates_by_image(
 
     # --- Visualização de anotações inválidas ---
     invalid_annotations_map: Dict[int, List[str]] = {}
-    images_with_invalid: Set[int] = set()
+    images_with_invalid: set[int] = set()
     viz_saved_count = 0
 
     if viz_enabled:
@@ -622,8 +706,13 @@ def export_instance_coordinates_by_image(
                     break
         logger.info(f'Visualização ativada: {len(invalid_annotations_map)} anotações inválidas em {len(images_with_invalid)} imagens')
 
-    # Mapa category_id -> class_name para labels
+    # Mapa category_id -> class_name (original COCO) para labels
     cat_id_to_name = {cat['id']: cat['name'] for cat in coco_data.get('categories', [])}
+
+    # Mapa reverso: global_class_id -> canonical_class_name (para normalização de nomes)
+    canonical_by_global_id = {}
+    if global_class_mapping:
+        canonical_by_global_id = {v: k for k, v in global_class_mapping.items()}
 
     files_created: List[str] = []
     total_instances_exported = 0
@@ -669,7 +758,27 @@ def export_instance_coordinates_by_image(
         else:
             base_name = f'image_{original_image_id}'
 
-        output_filename = f'{dataset_prefix}_{base_name}.txt'
+        # Determinar classe dominante CANÔNICA para normalização do nome
+        class_counts = {}
+        for ann in valid_annotations:
+            original_cat_id = ann.get('category_id')
+            # Usar nome canônico via dataset_category_map + global_class_mapping
+            if dataset_category_map and original_cat_id in dataset_category_map:
+                global_id = dataset_category_map[original_cat_id]
+                canonical_name = canonical_by_global_id.get(global_id)
+                if canonical_name:
+                    class_counts[canonical_name] = class_counts.get(canonical_name, 0) + 1
+            else:
+                # Fallback para nome original COCO
+                class_name = cat_id_to_name.get(original_cat_id)
+                if class_name:
+                    class_counts[class_name] = class_counts.get(class_name, 0) + 1
+
+        dominant_class = max(class_counts, key=class_counts.get) if class_counts else None
+
+        # Normalizar nome do arquivo para formato YOLO compatível
+        normalized_base_name = normalize_filename(base_name, dataset_prefix, dominant_class)
+        output_filename = f'{normalized_base_name}.txt'
         output_file = output_path / output_filename
 
         # Escrever uma linha por instância: class_id x y w h (formato YOLO)
@@ -709,19 +818,37 @@ def export_instance_coordinates_by_image(
                 # Obter dimensões da imagem
                 img_dims = _get_image_dims_raw(coco_data, original_image_id)
                 if img_dims:
+                    img_w, img_h = img_dims
+
                     # Filtrar anotações inválidas desta imagem
                     img_invalid_details = {}
+                    img_invalid_annotations = []  # Lista de (ann_id, bbox, outside_pct)
                     for ann_id, reasons in invalid_annotations_map.items():
                         # Verificar se esta anotação pertence a esta imagem
                         for ann in coco_data.get('annotations', []):
                             if ann.get('id') == ann_id and ann.get('image_id') == original_image_id:
                                 img_invalid_details[ann_id] = reasons
+                                bbox = _parse_bbox_raw(ann.get('bbox'))
+                                if bbox:
+                                    outside_pct = _calculate_bbox_outside_percentage(bbox, img_w, img_h)
+                                    img_invalid_annotations.append((ann_id, bbox, outside_pct))
                                 break
+
+                    # Determinar a pior porcentagem fora para categorizar a imagem
+                    max_outside_pct = 0.0
+                    for _, _, pct in img_invalid_annotations:
+                        if pct > max_outside_pct:
+                            max_outside_pct = pct
+
+                    category_folder = _get_viz_category_folder(max_outside_pct)
 
                     # Desenhar visualização com TODAS as anotações da imagem
                     all_anns = annotations_by_image.get(original_image_id, [])
-                    viz_filename = f'{dataset_prefix}_{Path(filename).stem if filename else f"image_{original_image_id}"}_invalid.jpg'
-                    viz_path = Path(viz_output_dir) / viz_filename if viz_output_dir else output_path / 'viz' / viz_filename
+                    # Usar nome normalizado para visualização também
+                    viz_filename = f'{normalized_base_name}_invalid.jpg'
+                    # Salvar na subpasta da categoria
+                    base_viz_dir = Path(viz_output_dir) if viz_output_dir else output_path / 'viz'
+                    viz_path = base_viz_dir / category_folder / viz_filename
 
                     if _draw_invalid_visualization(
                         image_path=image_path,
@@ -730,7 +857,7 @@ def export_instance_coordinates_by_image(
                         invalid_details=img_invalid_details,
                         cat_id_to_name=cat_id_to_name,
                         image_id=original_image_id,
-                        image_dims=(int(img_dims[0]), int(img_dims[1])),
+                        image_dims=(int(img_w), int(img_h)),
                     ):
                         viz_saved_count += 1
 

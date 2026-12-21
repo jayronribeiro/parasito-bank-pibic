@@ -1,37 +1,47 @@
 #!/usr/bin/env python
-"""Split datasets into train/test/val (70/15/15) keeping datasets separate with STRATIFIED splitting per class.
+"""Split datasets into train/val/test keeping datasets separate with STRATIFIED splitting per class.
 
-Estrutura de saída:
+Suporta dois modos de operacao por dataset:
+
+1. Dataset SEM separacao propria (ex: parasitoBank):
+   - Todas as imagens em data/ sao divididas em train/val/test estratificado.
+   - Ideal para datasets pequenos que nao possuem conjunto de teste definido.
+
+2. Dataset COM separacao propria de teste (ex: Chula-ParasiteEgg-11):
+   - Detecta automaticamente arquivo test_labels_*.json na pasta do dataset.
+   - As imagens em data/ sao tratadas como conjunto de treino.
+   - Faz split estratificado train/val A PARTIR de data/ (treino).
+   - O conjunto de teste fica separado (registrado no manifest como 'external_test').
+   - Nao re-divide o teste proprio, evitando vazamento ou duplicacao.
+
+Estrutura de saida (modo 3-vias):
     split/
     ├── train/
-    │   ├── parasitoBank/
-    │   │   ├── images/      (symlinks para datasets/parasitoBank/data/)
-    │   │   └── labels/      (symlinks para datasets/parasitoBank/labels/)
-    │   └── Chula-ParasiteEgg-11/
-    │       ├── images/
-    │       └── labels/
+    │   ├── parasitoBank/{images,labels}/
+    │   └── Chula-ParasiteEgg-11/{images,labels}/
     ├── val/
-    │   ├── parasitoBank/
-    │   └── Chula-ParasiteEgg-11/
+    │   ├── parasitoBank/{images,labels}/
+    │   └── Chula-ParasiteEgg-11/{images,labels}/
     └── test/
-        ├── parasitoBank/
-        └── Chula-ParasiteEgg-11/
+        ├── parasitoBank/{images,labels}/
+        └── Chula-ParasiteEgg-11/{images,labels}/   (apenas se houver imagens disponiveis)
 
 Stratified splitting:
-- Para cada dataset, agrupa imagens por classe dominante (classe com mais instâncias na imagem)
-- Divide cada classe proporcionalmente (70/15/15) mantendo a distribuição
-- Recombina preservando a proporção global
+- Para cada dataset, agrupa imagens por classe dominante (classe com mais instancias na imagem)
+- Divide cada classe proporcionalmente entre os splits mantendo a distribuicao
+- Recombina preservando a proporcao global
 
 Filtro de classes comuns (opcional):
-- Apenas classes presentes em TODOS os datasets são mantidas
-- Imagens sem nenhuma classe comum são descartadas
-- Útil para treino multi-dataset com classes alinhadas
+- Apenas classes presentes em TODOS os datasets sao mantidas
+- Imagens sem nenhuma classe comum sao descartadas
+- Util para treino multi-dataset com classes alinhadas
 
 Design decisions:
 - Mantém datasets SEPARADOS (não mistura) - mais flexível para experimentos
 - Usa SYMLINKS - não copia arquivos, economiza espaço e é rápido
 - Determinístico - seed fixa para reprodutibilidade
 - Extensível - adicionar novo dataset em datasets/ processa automaticamente
+- Respeita separacoes próprias de teste quando existem
 """
 
 import sys
@@ -46,7 +56,11 @@ from collections import defaultdict, Counter
 # Adiciona codigo ao path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.dados.normalize_coco import export_instance_coordinates_by_image
+from src.dados.normalize_coco import (
+    export_instance_coordinates_by_image,
+    normalize_filename,
+    normalize_class_name,
+)
 
 # =============================================================================
 # CONFIGURAÇÃO DE LOGS
@@ -60,7 +74,10 @@ logger = logging.getLogger(__name__)
 
 # Seed fixa para reprodutibilidade
 SPLIT_SEED = 42
+# Ratios padrão 3-vias: train/val/test
 SPLIT_RATIOS = {'train': 0.70, 'val': 0.15, 'test': 0.15}
+# Ratios para datasets com separacao propria de teste (apenas train/val a partir do treino proprio)
+SPLIT_RATIOS_TRAIN_VAL = {'train': 0.85, 'val': 0.15}
 
 # Caminho para o arquivo de mapeamento de classes
 CLASS_MAPPING_PATH = Path(__file__).resolve().parents[1] / 'config' / 'class_mapping.json'
@@ -125,6 +142,7 @@ class ImageInfo:
     dominant_class: str
     all_classes: List[str]
     annotation_count: int
+    normalized_name: str  # Nome normalizado para symlinks (ex: parasitobank_ascaris_lumbricoides_0001)
 
 
 @dataclass
@@ -134,7 +152,11 @@ class SplitResult:
     train: List[ImageInfo] = field(default_factory=list)
     val: List[ImageInfo] = field(default_factory=list)
     test: List[ImageInfo] = field(default_factory=list)
-    # Distribuição por classe
+    # Indica se o dataset tem separacao propria de teste (ex: Chula com test_labels_*.json)
+    has_own_test_split: bool = False
+    # Caminho para o arquivo de teste externo (se houver)
+    external_test_labels_path: Optional[Path] = None
+    # Distribuicao por classe
     class_distribution: Dict[str, Dict[str, int]] = field(default_factory=dict)
     # Classes comuns usadas no filtro
     common_classes: Set[str] = field(default_factory=set)
@@ -197,6 +219,23 @@ def find_datasets(datasets_root: Path) -> List[DatasetInfo]:
     return datasets
 
 
+def detect_own_test_split(dataset: DatasetInfo) -> Optional[Path]:
+    """Detecta se um dataset possui arquivo de rótulos de teste próprio.
+
+    Procura por arquivos 'test_labels_*.json' na pasta raiz do dataset.
+    Se encontrado, indica que o dataset já possui separação própria de teste
+    e não deve ser re-dividido em train/val/test pelo split_datasets.py.
+
+    Returns:
+        Path para o arquivo de teste externo, ou None se não houver.
+    """
+    for item in dataset.root_path.iterdir():
+        if item.is_file() and item.suffix == '.json' and 'test' in item.stem.lower() and 'label' in item.stem.lower():
+            _log_info(f'[{dataset.name}] Separacao propria de teste detectada: {item.name}')
+            return item
+    return None
+
+
 def collect_dataset_classes(dataset: DatasetInfo, class_mapping: Dict[str, Dict[str, str]]) -> Set[str]:
     """Coleta todas as classes presentes em um dataset a partir do COCO JSON (normalizadas)."""
     with open(dataset.labels_json, encoding='utf-8') as f:
@@ -254,6 +293,35 @@ def find_common_classes(datasets: List[DatasetInfo], class_mapping: Dict[str, Di
     return common
 
 
+def build_physical_image_map(data_dir: Path) -> Dict[int, Path]:
+    """Constrói mapa image_id -> caminho físico do arquivo em data/.
+
+    Para datasets como o Chula-ParasiteEgg-11, onde o 'file_name' no COCO JSON
+    não corresponde ao nome do arquivo físico (ex: JSON diz
+    'Ascaris_lumbricoides_0001.jpg' mas o arquivo físico é
+    '00013682daed6a3c8e2060ad39536866_2201.jpg'), extraímos o número do
+    sufixo do nome físico e o associamos ao image_id do JSON.
+
+    Padrão esperado: *_{numero}.ext
+    """
+    id_to_path: Dict[int, Path] = {}
+    if not data_dir.is_dir():
+        return id_to_path
+
+    for file_path in data_dir.iterdir():
+        if not file_path.is_file():
+            continue
+        stem = file_path.stem
+        # Tenta extrair o número do final do stem (ex: 'hash_2201' -> 2201)
+        parts = stem.rsplit('_', 1)
+        if len(parts) == 2 and parts[1].isdigit():
+            img_id = int(parts[1])
+            id_to_path[img_id] = file_path
+
+    _log_debug(f'Mapa físico construído: {len(id_to_path)} imagens em {data_dir}')
+    return id_to_path
+
+
 def filter_images_by_common_classes(
     images: List[ImageInfo],
     common_classes: Set[str],
@@ -303,8 +371,12 @@ def collect_images_with_classes(dataset: DatasetInfo, class_mapping: Dict[str, D
         normalized_name = normalize_class_name(original_name, dataset.name, class_mapping)
         cat_id_to_name[cat['id']] = normalized_name
 
-    # Mapeia image_id -> file_name
+    # Mapeia image_id -> file_name (do JSON, usado para nome base do label)
     id_to_filename = {img['id']: img['file_name'] for img in coco_data.get('images', [])}
+
+    # Mapeia image_id -> caminho físico do arquivo em data/
+    # Necessário para datasets como Chula onde file_name no JSON != nome físico
+    physical_image_map = build_physical_image_map(dataset.data_dir)
 
     # Agrupa anotações por image_id
     annotations_by_image: Dict[int, List[Dict]] = defaultdict(list)
@@ -322,19 +394,13 @@ def collect_images_with_classes(dataset: DatasetInfo, class_mapping: Dict[str, D
             _log_warning(f'[{dataset.name}] Imagem ID {img_id} não tem file_name no JSON')
             continue
 
-        image_path = dataset.data_dir / filename
-        label_path = dataset.labels_dir / f"{dataset_prefix}_{Path(filename).stem}.txt"
+        # Resolve o caminho físico da imagem: prioriza o mapa físico (arquivos reais),
+        # fallback para o nome do JSON (funciona para parasitoBank onde os nomes batem)
+        image_path = physical_image_map.get(img_id)
+        if image_path is None:
+            image_path = dataset.data_dir / filename
 
-        if not image_path.exists() or not label_path.exists():
-            missing = []
-            if not image_path.exists():
-                missing.append(f'imagem: {image_path}')
-            if not label_path.exists():
-                missing.append(f'label: {label_path}')
-            _log_warning(f'[{dataset.name}] Par incompleto para {filename}: {", ".join(missing)}')
-            continue
-
-        # Conta classes nesta imagem (normalizadas)
+        # Determinar classe dominante para normalização do nome (usa todas as anotações, igual ao export)
         class_counts = Counter()
         for ann in anns:
             cat_id = ann.get('category_id')
@@ -348,12 +414,28 @@ def collect_images_with_classes(dataset: DatasetInfo, class_mapping: Dict[str, D
         dominant_class = class_counts.most_common(1)[0][0]
         all_classes = list(class_counts.keys())
 
+        # Nome base original (sem extensão)
+        base_name = Path(filename).stem
+        # Normalizar nome para formato YOLO compatível (deve coincidir com export_instance_coordinates_by_image)
+        normalized_base_name = normalize_filename(base_name, dataset_prefix, dominant_class)
+        label_path = dataset.labels_dir / f"{normalized_base_name}.txt"
+
+        if not image_path.exists() or not label_path.exists():
+            missing = []
+            if not image_path.exists():
+                missing.append(f'imagem: {image_path}')
+            if not label_path.exists():
+                missing.append(f'label: {label_path}')
+            _log_warning(f'[{dataset.name}] Par incompleto para {filename}: {", ".join(missing)}')
+            continue
+
         images_info.append(ImageInfo(
             image_path=image_path,
             label_path=label_path,
             dominant_class=dominant_class,
             all_classes=all_classes,
-            annotation_count=len(anns)
+            annotation_count=len(anns),
+            normalized_name=normalized_base_name
         ))
 
     _log_info(f'[{dataset.name}] Imagens com anotações válidas: {len(images_info)}')
@@ -367,22 +449,26 @@ def stratified_split(
 ) -> Dict[str, List[ImageInfo]]:
     """Split estratificado por classe dominante.
 
+    Suporta 2 ou 3 vias (train/val ou train/val/test).
+
     Para cada classe dominante:
     1. Filtra imagens dessa classe
     2. Embaralha com seed determinístico
-    3. Divide proporcionalmente
+    3. Divide proporcionalmente entre os splits
     4. Recombina todas as classes
 
     Args:
         images: Lista de ImageInfo
-        ratios: {'train': 0.7, 'val': 0.15, 'test': 0.15}
+        ratios: Dict com proporções (ex: {'train': 0.7, 'val': 0.15, 'test': 0.15})
         seed: Seed para reprodutibilidade
 
     Returns:
-        Dict com listas para 'train', 'val', 'test'
+        Dict com listas para cada split ('train', 'val', 'test' se aplicável)
     """
     if abs(sum(ratios.values()) - 1.0) > 0.001:
-        raise ValueError(f'Somas das proporções deve ser 1.0, got {sum(ratios.values())}')
+        raise ValueError(f'Soma das proporções deve ser 1.0, got {sum(ratios.values())}')
+
+    split_names = list(ratios.keys())
 
     # Agrupa por classe dominante
     by_class: Dict[str, List[ImageInfo]] = defaultdict(list)
@@ -394,18 +480,26 @@ def stratified_split(
         _log_info(f'  {cls}: {len(imgs)} imagens')
 
     rng = random.Random(seed)
-    splits = {'train': [], 'val': [], 'test': []}
+    splits = {name: [] for name in split_names}
 
     # Para cada classe, faz split proporcional
     for cls, cls_images in by_class.items():
         rng.shuffle(cls_images)
         n_total = len(cls_images)
-        n_train = int(n_total * ratios['train'])
-        n_val = int(n_total * ratios['val'])
 
-        splits['train'].extend(cls_images[:n_train])
-        splits['val'].extend(cls_images[n_train:n_train + n_val])
-        splits['test'].extend(cls_images[n_train + n_val:])
+        # Calcula índices de corte cumulativos
+        cumulative = 0
+        cut_points = []
+        for name in split_names[:-1]:  # Último split recebe o restante
+            cumulative += int(n_total * ratios[name])
+            cut_points.append(cumulative)
+
+        # Divide as imagens
+        start = 0
+        for i, name in enumerate(split_names):
+            end = cut_points[i] if i < len(cut_points) else n_total
+            splits[name].extend(cls_images[start:end])
+            start = end
 
     # Embaralha cada split final para misturar classes
     for split_name in splits:
@@ -419,10 +513,10 @@ def compute_class_distribution(images: List[ImageInfo]) -> Dict[str, int]:
     return dict(Counter(img.dominant_class for img in images))
 
 
-def create_split_dirs(split_root: Path, dataset_name: str) -> Dict[str, Dict[str, Path]]:
+def create_split_dirs(split_root: Path, dataset_name: str, split_names: List[str]) -> Dict[str, Dict[str, Path]]:
     """Cria estrutura de diretórios para o split de um dataset."""
     paths = {}
-    for split_name in ['train', 'val', 'test']:
+    for split_name in split_names:
         split_dataset_dir = split_root / split_name / dataset_name
         images_dir = split_dataset_dir / 'images'
         labels_dir = split_dataset_dir / 'labels'
@@ -433,12 +527,17 @@ def create_split_dirs(split_root: Path, dataset_name: str) -> Dict[str, Dict[str
 
 
 def create_symlinks(images: List[ImageInfo], target_dirs: Dict[str, Path], dataset_name: str) -> int:
-    """Cria symlinks para os pares de (imagem, label) nos diretórios alvo."""
+    """Cria symlinks para os pares de (imagem, label) nos diretórios alvo.
+
+    Usa o nome normalizado para ambos (imagem e label) para garantir correspondência YOLO.
+    """
     created = 0
     for img_info in images:
         try:
-            img_link = target_dirs['images'] / img_info.image_path.name
-            lbl_link = target_dirs['labels'] / img_info.label_path.name
+            # Usar nome normalizado para garantir que imagem e label tenham mesmo base name
+            norm_name = img_info.normalized_name
+            img_link = target_dirs['images'] / f"{norm_name}.jpg"
+            lbl_link = target_dirs['labels'] / f"{norm_name}.txt"
 
             if not img_link.exists():
                 img_link.symlink_to(img_info.image_path.resolve())
@@ -461,22 +560,29 @@ def generate_manifest(split_root: Path, results: List[SplitResult], ratios: Dict
     }
 
     for result in results:
-        # Distribuição geral
-        dist = compute_class_distribution(result.train + result.val + result.test)
+        # Distribuição geral (todos os splits)
+        all_images = result.train + result.val + result.test
+        dist = compute_class_distribution(all_images)
         train_dist = compute_class_distribution(result.train)
         val_dist = compute_class_distribution(result.val)
         test_dist = compute_class_distribution(result.test)
 
-        manifest['datasets'][result.dataset_name] = {
+        dataset_entry = {
             'train': len(result.train),
             'val': len(result.val),
             'test': len(result.test),
-            'total': len(result.train) + len(result.val) + len(result.test),
+            'total': len(all_images),
+            'has_own_test_split': result.has_own_test_split,
             'class_distribution_total': dist,
             'class_distribution_train': train_dist,
             'class_distribution_val': val_dist,
             'class_distribution_test': test_dist,
         }
+
+        if result.external_test_labels_path is not None:
+            dataset_entry['external_test_labels'] = str(result.external_test_labels_path)
+
+        manifest['datasets'][result.dataset_name] = dataset_entry
 
     manifest_path = split_root / 'manifest.json'
     with open(manifest_path, 'w', encoding='utf-8') as f:
@@ -489,23 +595,40 @@ def process_split(
     split_root: Path,
     ratios: Optional[Dict[str, float]] = None,
     seed: Optional[int] = None,
-    filter_common_classes: bool = False
+    filter_common_classes: bool = False,
+    respect_own_test_split: bool = True
 ) -> List[SplitResult]:
     """Função principal do split estratificado.
+
+    Suporta dois modos por dataset:
+
+    1. Dataset SEM separacao propria de teste (ex: parasitoBank):
+       - Todas as imagens em data/ sao divididas em train/val/test estratificado.
+
+    2. Dataset COM separacao propria de teste (ex: Chula-ParasiteEgg-11):
+       - Detecta test_labels_*.json automaticamente.
+       - As imagens em data/ sao tratadas como treino.
+       - Faz split estratificado train/val A PARTIR de data/.
+       - O teste fica separado (external_test), sem re-divisao.
 
     Args:
         datasets_root: Pasta raiz com datasets
         split_root: Pasta onde criar split/
-        ratios: Proporções train/val/test
+        ratios: Proporções train/val/test (padrão: 0.70/0.15/0.15)
         seed: Seed para reprodutibilidade
         filter_common_classes: Se True, mantém apenas classes comuns a todos os datasets
+        respect_own_test_split: Se True, respeita separacao propria de teste quando existir
     """
     ratios = ratios or SPLIT_RATIOS
     seed = seed or SPLIT_SEED
 
+    # Ratios para datasets com separacao propria (apenas train/val a partir do treino proprio)
+    train_val_ratios = {'train': 0.85, 'val': 0.15}
+
     _log_info(f'Iniciando split ESTRATIFICADO {ratios} (seed={seed})')
     _log_info(f'Datasets root: {datasets_root}')
     _log_info(f'Split root: {split_root}')
+    _log_info(f'Respeitar separacao propria de teste: {respect_own_test_split}')
     if filter_common_classes:
         _log_info('Filtro de classes comuns: ATIVADO')
 
@@ -525,13 +648,28 @@ def process_split(
         if not common_classes:
             _log_warning('Nenhuma classe comum encontrada entre os datasets! O filtro não terá efeito.')
 
-    # 3. Processa cada dataset
+    # 3. Detecta separacao propria de teste para cada dataset
+    own_test_info: Dict[str, Optional[Path]] = {}
+    if respect_own_test_split:
+        for dataset in datasets:
+            test_path = detect_own_test_split(dataset)
+            own_test_info[dataset.name] = test_path
+            if test_path:
+                _log_info(f'[{dataset.name}] Modo: treino/val a partir de data/, teste separado (external)')
+            else:
+                _log_info(f'[{dataset.name}] Modo: treino/val/test completo a partir de data/')
+
+    # 4. Processa cada dataset
     all_results = []
 
     for dataset in datasets:
-        _log_info(f'--- Processando {dataset.name} (estratificado) ---')
+        _log_info(f'--- Processando {dataset.name} ---')
 
-        # Coleta imagens com classes (normalizadas)
+        # Verifica se tem separacao propria de teste
+        has_own_test = own_test_info.get(dataset.name) is not None
+        external_test_path = own_test_info.get(dataset.name)
+
+        # Coleta imagens com classes (normalizadas) a partir de data/
         images = collect_images_with_classes(dataset, class_mapping)
         if not images:
             _log_warning(f'[{dataset.name}] Nenhuma imagem válida encontrada, pulando')
@@ -545,14 +683,26 @@ def process_split(
                 _log_warning(f'[{dataset.name}] Todas as imagens filtradas! Pulando dataset.')
                 continue
 
-        # Split estratificado
-        splits = stratified_split(images, ratios, seed)
+        # Determina splits baseado no modo
+        if has_own_test and respect_own_test_split:
+            # MODO 2: Dataset com separacao propria de teste
+            # data/ = treino, split train/val dentro dele, teste separado
+            _log_info(f'[{dataset.name}] Usando separacao propria de teste: train/val a partir de data/')
+            splits = stratified_split(images, train_val_ratios, seed)
+            # test fica vazio (imagens de teste estao externas, não em data/)
+            splits['test'] = []
+        else:
+            # MODO 1: Dataset sem separacao propria
+            # Split completo train/val/test a partir de todas as imagens em data/
+            _log_info(f'[{dataset.name}] Split completo train/val/test a partir de data/')
+            splits = stratified_split(images, ratios, seed)
 
-        # Cria estrutura de diretórios
-        split_dirs = create_split_dirs(split_root, dataset.name)
+        # Cria estrutura de diretórios (todos os splits que existem)
+        split_names = [name for name in ['train', 'val', 'test'] if splits.get(name)]
+        split_dirs = create_split_dirs(split_root, dataset.name, split_names)
 
-        # Cria symlinks
-        for split_name in ['train', 'val', 'test']:
+        # Cria symlinks para cada split
+        for split_name in split_names:
             count = create_symlinks(splits[split_name], split_dirs[split_name], dataset.name)
             _log_info(f'[{dataset.name}] {split_name}: {count} pares linkados')
 
@@ -560,22 +710,28 @@ def process_split(
             dataset_name=dataset.name,
             train=splits['train'],
             val=splits['val'],
-            test=splits['test'],
+            test=splits.get('test', []),
+            has_own_test_split=has_own_test,
+            external_test_labels_path=external_test_path,
             common_classes=common_classes if filter_common_classes else set(),
             filtered_out_count=filtered_out
         )
         all_results.append(result)
 
-    # 4. Gera manifest
+    # 5. Gera manifest
     generate_manifest(split_root, all_results, ratios, seed)
 
     # Resumo
     _log_info('\n=== RESUMO DO SPLIT ESTRATIFICADO ===')
     for result in all_results:
         total = len(result.train) + len(result.val) + len(result.test)
-        _log_info(f'  {result.dataset_name}: train={len(result.train)}, val={len(result.val)}, test={len(result.test)} (total={total}, filtradas={result.filtered_out_count})')
+        mode = '(teste próprio externo)' if result.has_own_test_split else '(split completo)'
+        _log_info(f'  {result.dataset_name} {mode}:')
+        _log_info(f'    train={len(result.train)}, val={len(result.val)}, test={len(result.test)} (total={total}, filtradas={result.filtered_out_count})')
         if result.common_classes:
             _log_info(f'    Classes comuns usadas: {sorted(result.common_classes)}')
+        if result.external_test_labels_path:
+            _log_info(f'    Rótulos de teste externos: {result.external_test_labels_path}')
         # Mostra distribuição por classe
         train_dist = compute_class_distribution(result.train)
         val_dist = compute_class_distribution(result.val)
@@ -594,6 +750,7 @@ def main():
     import argparse
 
     parser = argparse.ArgumentParser(description='Split datasets into train/val/test with STRATIFIED sampling per class')
+
     parser.add_argument(
         '--datasets-root',
         type=Path,
@@ -645,6 +802,11 @@ def main():
         action='store_true',
         help='Mantém apenas classes presentes em TODOS os datasets (interseção)'
     )
+    parser.add_argument(
+        '--no-respect-own-test-split',
+        action='store_true',
+        help='Não respeita separação própria de teste (re-divide todos os datasets em train/val/test)'
+    )
 
     args = parser.parse_args()
 
@@ -659,7 +821,8 @@ def main():
         split_root=args.split_root,
         ratios=ratios,
         seed=args.seed,
-        filter_common_classes=args.filter_common_classes
+        filter_common_classes=args.filter_common_classes,
+        respect_own_test_split=not args.no_respect_own_test_split
     )
 
     if not results:

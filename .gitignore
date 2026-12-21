@@ -16,10 +16,11 @@ __pycache__/
 *.pyd
 
 # Imagens e datasets
-codigo/src/parasito/dados/images/
+codigo/src/asito/dados/images/
 codigo/src/parasito/dados/labels/
 datasets/
 split/
+test/
 
 #backups
 .backup
@@ -34,8 +35,18 @@ log2.txt
 # Arquivos pessoais
 username-password-recovery-code.csv
 
+
+# Arquivos de uso local
+objetivo_parasito_bank.md
+down.py
+chula-parasite-egg-11.ndjson
+chula/
+
 # Notebooks temporários
 Untitled-1.ipynb
 
 # VS Code
 .vscode/
+
+
+

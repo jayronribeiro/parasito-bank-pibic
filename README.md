@@ -108,6 +108,39 @@ split/
 └── manifest.json   # Metadados + distribuição por classe
 ```
 
+### Visualização de Anotações Inválidas (`datasets/*/viz_invalid/`)
+Geração automática de imagens anotadas para debug de bounding boxes fora dos limites:
+
+```
+datasets/Chula-ParasiteEgg-11/viz_invalid/
+├── chulaparasiteegg11_Ascaris lumbricoides_0099_invalid.jpg
+├── chulaparasiteegg11_Hookworm egg_0339_invalid.jpg
+└── ...
+```
+
+**Funcionalidades:**
+- **Ativação automática** via `viz_enabled=True` em `export_instance_coordinates_by_image()`
+- **Uma imagem por `image_id`** com anotações inválidas (sem duplicação)
+- **Todas as instâncias desenhadas** (válidas + inválidas) na mesma imagem
+- **Cores por tipo de erro:**
+  - 🟢 Verde = válida
+  - 🔴 Vermelho = fora dos limites (`x+w > W` ou `y+h > H`)
+  - 🔵 Azul = coordenada negativa (`x < 0` ou `y < 0`)
+  - 🟡 Amarelo = outros erros
+- **Labels informativos** com `ID:xxx TIPO Classe`
+- **Salvo em** `datasets/<dataset>/viz_invalid/`
+
+**Estatísticas no retorno da exportação:**
+```python
+{
+    'viz_enabled': True,
+    'viz_invalid_annotations_count': 99,
+    'viz_images_with_invalid_count': 99,
+    'viz_images_saved': 99,
+    'viz_output_dir': 'datasets/Chula-ParasiteEgg-11/viz_invalid'
+}
+```
+
 ---
 
 ## ⚙️ Configuração
