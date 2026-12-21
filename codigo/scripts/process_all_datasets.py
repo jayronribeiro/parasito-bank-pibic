@@ -25,7 +25,7 @@ from src.dados.normalize_coco import (
     build_dataset_category_map,
 )
 
-# =============================================================================
+# ================dados=============================================================
 # CONFIGURAÇÃO DE LOGS - Facilmente desacoplável alterando LOG_PREFIX ou
 # comentando a linha de basicConfig abaixo
 # =============================================================================
@@ -193,6 +193,9 @@ def process_dataset(
         )
         _log_info(f'[{dataset_name}] Mapeamento de categorias construído: {len(dataset_category_map)} classes')
 
+    # Diretório para visualizações de anotações inválidas
+    viz_output_dir = dataset_path / 'viz_invalid'
+
     # Exporta labels
     _log_info(f'[{dataset_name}] Iniciando exportação de coordenadas (formato YOLO: class_id x y w h)...')
     try:
@@ -203,6 +206,8 @@ def process_dataset(
             dataset_name=dataset_name,
             global_class_mapping=global_class_mapping,
             dataset_category_map=dataset_category_map,
+            viz_output_dir=viz_output_dir,
+            viz_enabled=True,
         )
     except Exception as e:
         _log_error(f'[{dataset_name}] Falha na exportação: {e}')
@@ -238,6 +243,16 @@ def process_dataset(
             f'[{dataset_name}] ⚠ {len(result["excluded_instances"])} anotações em '
             f'{len(result["excluded_image_ids"])} imagem(ns) excluída(s) ignoradas: {result["excluded_instances"][:10]}'
         )
+
+    # Log de visualização
+    if result.get('viz_enabled'):
+        viz_count = result.get('viz_images_saved', 0)
+        viz_invalid = result.get('viz_invalid_annotations_count', 0)
+        viz_images = result.get('viz_images_with_invalid_count', 0)
+        if viz_count > 0:
+            _log_info(f'[{dataset_name}] ✓ Visualização: {viz_count} imagens salvas em {viz_output_dir} ({viz_invalid} anotações inválidas em {viz_images} imagens)')
+        else:
+            _log_warning(f'[{dataset_name}] ⚠ Visualização ativada mas nenhuma imagem salva (OpenCV não disponível?)')
 
     return result
 

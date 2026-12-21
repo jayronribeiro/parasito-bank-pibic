@@ -1094,7 +1094,32 @@ WARNING: 1 de 779 imagens sem arquivo encontrado (diretório de imagens: '/home/
       ]
     }
   }
-}INFO: Imagem 2 excluidas - 2 anotações ignoradas
+}INFO: Mapeamento de classes carregado para 2 dataset(s)
+INFO:   parasitoBank: 3 mapeamento(s)
+INFO:   Chula-ParasiteEgg-11: 3 mapeamento(s)
+INFO: Mapeamento global de classes construído: 21 classes únicas
+INFO:   0: Ascaris lumbricoides
+INFO:   1: Capillaria philippinensis
+INFO:   2: Enterobius vermicularis
+INFO:   3: Fasciolopsis buski
+INFO:   4: Hookworm egg
+INFO:   5: Hymenolepis diminuta
+INFO:   6: Hymenolepis nana
+INFO:   7: Opisthorchis viverrine
+INFO:   8: Paragonimus spp
+INFO:   9: Taenia spp. egg
+INFO:   10: Trichuris trichiura
+INFO:   11: blastocystis
+INFO:   12: chillomastix
+INFO:   13: coccidia
+INFO:   14: complejoEntamoeba
+INFO:   15: endolimaxNana
+INFO:   16: entamoebaColi
+INFO:   17: entamoebaHart
+INFO:   18: giardia
+INFO:   19: iodamoeba
+INFO:   20: strongyloides
+INFO: Imagem 2 excluída - 2 anotações ignoradas
 INFO: Exportação concluída: 778 imagens com anotações, 1618 instâncias exportadas para /home/jwksjsjs/parasito-bank/datasets/parasitoBank/labels
 INFO: Labels exportados: 778 arquivos, 1618 instâncias em /home/jwksjsjs/parasito-bank/datasets/parasitoBank/labels
 WARNING: 2 anotações em 1 imagem(ns) excluidas ignoradas na exportação: [2, 3]
